@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Escáner de códigos</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#ffffff; --text:#1d2330; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --err:#dc2626; --border:#d7dbe3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1218; --card:#1a1f2a; --text:#e8ebf2; --muted:#9aa3b2; --accent:#4f8cff; --border:#2c3442; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 16px; max-width: 520px; margin: 0 auto; padding-bottom: 40px; }
+  h1 { font-size: 1.35rem; margin: 4px 0 14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px; }
+  #reader { width:100%; min-height:0; border-radius:10px; overflow:hidden; }
+  #reader video { width:100%; border-radius:10px; }
+  .row { display:flex; gap:10px; }
+  .row > * { flex:1; }
+  label { display:block; font-size:.85rem; color:var(--muted); margin:10px 0 4px; }
+  input, select, textarea {
+    width:100%; font-size:1rem; padding:11px 12px; border-radius:10px;
+    border:1px solid var(--border); background:var(--card); color:var(--text);
+  }
+  textarea { min-height:70px; resize:vertical; }
+  .btn {
+    width:100%; font-size:1.05rem; padding:13px; border:0; border-radius:12px;
+    background:var(--accent); color:#fff; font-weight:600; cursor:pointer; margin-top:10px;
+  }
+  .btn.secondary { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .btn:disabled { opacity:.55; cursor:default; }
+  .msg { margin-top:12px; padding:10px 12px; border-radius:10px; font-size:.95rem; display:none; }
+  .msg.ok { display:block; background:rgba(22,163,74,.12); color:var(--ok); }
+  .msg.err { display:block; background:rgba(220,38,38,.12); color:var(--err); }
+  .hint { font-size:.8rem; color:var(--muted); margin-top:6px; }
+</style>
+</head>
+<body>
+<h1>Escáner de códigos</h1>
+
+<div class="card">
+  <div id="reader"></div>
+  <button class="btn" id="btnCam">Activar cámara</button>
+  <button class="btn secondary" id="btnStopCam" style="display:none">Detener cámara</button>
+  <div class="hint">Acepta EAN-13 y Code 128. En iPhone, usa Safari.</div>
+</div>
+
+<form class="card" id="form" autocomplete="off">
+  <div class="row">
+    <div>
+      <label for="tipo">Tipo</label>
+      <select id="tipo" required>
+        <option value="Bodega">Bodega</option>
+        <option value="Medidor">Medidor</option>
+      </select>
+    </div>
+    <div>
+      <label for="cantidad" id="lblCantidad">Cantidad</label>
+      <input id="cantidad" type="text" inputmode="decimal" required>
+    </div>
+  </div>
+
+  <label for="codigo">Código</label>
+  <input id="codigo" type="text" inputmode="numeric" required>
+
+  <label for="usuario">Usuario</label>
+  <input id="usuario" type="text" required>
+
+  <label for="notas">Notas</label>
+  <textarea id="notas"></textarea>
+
+  <button class="btn" id="btnSave" type="submit">Guardar</button>
+  <div class="msg" id="msg"></div>
+</form>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  const ENDPOINT = "https://script.google.com/macros/s/AKfycbw_SCJHnJ8Kcs661R-lSitk0cO0bmbSLN-dpsszKhOXebE2PZ5aXjE0z0wbGpfOsMpIlg/exec";
+  const TOKEN = "esc-7Qm4xR9t2LpV8sKw";
+  const HOJA = "Escaneos";
+
+  const $ = (id) => document.getElementById(id);
+  const tipoEl = $("tipo"), lblCant = $("lblCantidad"), cantEl = $("cantidad");
+  const codigoEl = $("codigo"), usuarioEl = $("usuario"), notasEl = $("notas");
+  const msgEl = $("msg"), btnSave = $("btnSave");
+  const btnCam = $("btnCam"), btnStop = $("btnStopCam");
+
+  let formato = "manual";
+  let scanner = null;
+  let camRunning = false;
+
+  function actualizarEtiqueta() {
+    lblCant.textContent = tipoEl.value === "Medidor" ? "Lectura" : "Cantidad";
+  }
+  tipoEl.addEventListener("change", actualizarEtiqueta);
+  actualizarEtiqueta();
+
+  function mostrar(texto, tipo) {
+    msgEl.textContent = texto;
+    msgEl.className = "msg " + tipo;
+  }
+
+  // ---- Cámara ----
+  async function iniciarCamara() {
+    if (typeof Html5Qrcode === "undefined") {
+      mostrar("No se cargó el lector de códigos. Revisa tu conexión.", "err");
+      return;
+    }
+    try {
+      scanner = new Html5Qrcode("reader", {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.CODE_128
+        ],
+        verbose: false
+      });
+      await scanner.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 260, height: 140 } },
+        (texto, resultado) => {
+          codigoEl.value = texto;
+          formato = resultado && resultado.result && resultado.result.format
+            ? resultado.result.format.formatName
+            : "desconocido";
+          mostrar("Código leído: " + texto, "ok");
+          detenerCamara();
+        },
+        () => {}
+      );
+      camRunning = true;
+      btnCam.style.display = "none";
+      btnStop.style.display = "block";
+    } catch (err) {
+      mostrar("No se pudo activar la cámara: " + err, "err");
+    }
+  }
+
+  async function detenerCamara() {
+    if (scanner && camRunning) {
+      try { await scanner.stop(); } catch (e) {}
+      try { scanner.clear(); } catch (e) {}
+    }
+    camRunning = false;
+    btnStop.style.display = "none";
+    btnCam.style.display = "block";
+  }
+
+  btnCam.addEventListener("click", iniciarCamara);
+  btnStop.addEventListener("click", detenerCamara);
+
+  codigoEl.addEventListener("input", () => { formato = "manual"; });
+
+  // ---- Envío ----
+  $("form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const payload = {
+      token: TOKEN,
+      hoja: HOJA,
+      fecha: new Date().toISOString(),
+      tipo: tipoEl.value,
+      "código": codigoEl.value.trim(),
+      formato: formato,
+      cantidad: cantEl.value.trim(),
+      usuario: usuarioEl.value.trim(),
+      notas: notasEl.value.trim()
+    };
+
+    btnSave.disabled = true;
+    btnSave.textContent = "Guardando...";
+    try {
+      const res = await fetch(ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json();
+      if (json.ok) {
+        mostrar("Guardado en la hoja.", "ok");
+        codigoEl.value = "";
+        cantEl.value = "";
+        notasEl.value = "";
+        formato = "manual";
+      } else {
+        mostrar("El servidor rechazó el envío: " + (json.error || "error desconocido"), "err");
+      }
+    } catch (err) {
+      mostrar("No se pudo enviar: " + err, "err");
+    } finally {
+      btnSave.disabled = false;
+      btnSave.textContent = "Guardar";
+    }
+  });
+</script>
+</body>
+</html>
